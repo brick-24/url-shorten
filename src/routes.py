@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from .auth import oauth, require_login
 from .config import GOOGLE_CALLBACK_URL, PUBLIC_SHORT_URL_BASE
-from .database import get_db, get_public_db
+from .database import get_db, get_public_db, warm_db
 from .links import (
     create_url_map,
     get_click_logs,
@@ -23,10 +23,11 @@ router = APIRouter()
 
 
 @router.get("/", response_class=HTMLResponse)
-def homepage(request: Request):
+def homepage(request: Request, background_tasks: BackgroundTasks):
     if not require_login(request):
         return templates.TemplateResponse("login.html", {"request": request})
 
+    background_tasks.add_task(warm_db)
     return templates.TemplateResponse(
         "index.html",
         {
@@ -35,14 +36,14 @@ def homepage(request: Request):
         },
     )
 
-
 @router.get("/health")
 def health():
     return {"status": "ok"}
 
 
 @router.get("/login")
-async def login(request: Request):
+async def login(request: Request, background_tasks: BackgroundTasks):
+    background_tasks.add_task(warm_db)
     redirect_uri = str(request.url_for("github_callback")).replace("http://", "https://")
     return await oauth.github.authorize_redirect(request, redirect_uri)
 
@@ -65,7 +66,8 @@ async def github_callback(request: Request):
 
 
 @router.get("/login/google")
-async def google_login(request: Request):
+async def google_login(request: Request, background_tasks: BackgroundTasks):
+    background_tasks.add_task(warm_db)
     return await oauth.google.authorize_redirect(request, GOOGLE_CALLBACK_URL)
 
 
