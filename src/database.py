@@ -1,5 +1,5 @@
 from fastapi import HTTPException, Request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from .config import DATABASE_URL
@@ -17,6 +17,16 @@ Base = declarative_base()
 def init_db():
     Base.metadata.create_all(bind=engine)
 
+def warm_db():
+    # Skip if the pool already has a warm connection ready
+    if getattr(engine.pool, "checkedin", lambda: 0)() > 0:
+        return
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        # Exiting `with` automatically returns the live connection to engine.pool
+    except Exception:
+        pass
 
 def get_public_db():
     db = SessionLocal()
