@@ -1,12 +1,43 @@
+from collections import defaultdict, deque
+import threading
+import time
 from fastapi import Request
-from slowapi import Limiter
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
 from .templates import templates
 
 
-limiter = Limiter(key_func=get_remote_address)
+class RateLimitExceeded(Exception):
+    pass
+
+
+_lock = threading.Lock()
+_buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+
+
+def _get_client_ip(request: Request) -> str:
+    xfwd = request.headers.get("X-Forwarded-For")
+    if xfwd:
+        return xfwd.split(",")[0].strip()
+    return request.client.host if request.client else "0.0.0.0"
+
+
+def rate_limit(max_requests: int, window_seconds: int = 3600):
+    def dependency(request: Request):
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        key = (request.url.path, _get_client_ip(request))
+
+        with _lock:
+            timestamps = _buckets[key]
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
+
+            if len(timestamps) >= max_requests:
+                raise RateLimitExceeded()
+
+            timestamps.append(now)
+
+    return dependency
 
 
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded):

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, Background
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
-from .auth import oauth, require_login
+from .auth import get_oauth, require_login
 from .config import GOOGLE_CALLBACK_URL, PUBLIC_SHORT_URL_BASE
 from .database import get_db, get_public_db, warm_db
 from .links import (
@@ -15,7 +15,7 @@ from .links import (
     get_click_counts,
 )
 from .models import URLMap
-from .rate_limiting import limiter
+from .rate_limiting import rate_limit
 from .templates import templates
 
 
@@ -45,13 +45,13 @@ def health():
 async def login(request: Request, background_tasks: BackgroundTasks):
     background_tasks.add_task(warm_db)
     redirect_uri = str(request.url_for("github_callback")).replace("http://", "https://")
-    return await oauth.github.authorize_redirect(request, redirect_uri)
+    return await get_oauth().github.authorize_redirect(request, redirect_uri)
 
 
 @router.get("/auth/github/callback")
 async def github_callback(request: Request):
+    oauth = get_oauth()
     token = await oauth.github.authorize_access_token(request)
-
     resp = await oauth.github.get("user", token=token)
     profile = resp.json()
 
@@ -68,11 +68,12 @@ async def github_callback(request: Request):
 @router.get("/login/google")
 async def google_login(request: Request, background_tasks: BackgroundTasks):
     background_tasks.add_task(warm_db)
-    return await oauth.google.authorize_redirect(request, GOOGLE_CALLBACK_URL)
+    return await get_oauth().google.authorize_redirect(request, GOOGLE_CALLBACK_URL)
 
 
 @router.get("/auth/google/callback")
 async def google_callback(request: Request):
+    oauth = get_oauth()
     token = await oauth.google.authorize_access_token(request)
     profile = token.get("userinfo")
 
@@ -96,8 +97,11 @@ def logout(request: Request):
     return RedirectResponse("/")
 
 
-@router.post("/shorten", response_class=HTMLResponse)
-@limiter.limit("20/hour")
+@router.post(
+    "/shorten",
+    response_class=HTMLResponse,
+    dependencies=[Depends(rate_limit(20, 3600))],
+)
 def shorten(request: Request, url: str = Form(...), db: Session = Depends(get_db)):
     record = create_url_map(db, url, request.session["user"])
     short_url = f"{PUBLIC_SHORT_URL_BASE}/{record.short_code}"
@@ -167,8 +171,11 @@ def open_short_url(key: str, request: Request, db: Session = Depends(get_public_
     return RedirectResponse(url=record.original_url, status_code=307)
 
 
-@router.post("/admin-stats", response_class=HTMLResponse)
-@limiter.limit("60/hour")
+@router.post(
+    "/admin-stats",
+    response_class=HTMLResponse,
+    dependencies=[Depends(rate_limit(60, 3600))],
+)
 def admin_stats_form(
     request: Request,
     short_code: str = Form(...),
