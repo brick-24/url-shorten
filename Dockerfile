@@ -6,7 +6,13 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY src ./src
+RUN python -m compileall -q src
+
+# Set after pip install + compileall so runtime Python uses the precompiled
+# .pyc files and never writes new bytecode to the container filesystem.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 EXPOSE 8080
 
